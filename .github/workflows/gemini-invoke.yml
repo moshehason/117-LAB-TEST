@@ -130,3 +130,20 @@ jobs:
               }
             }
           prompt: '/gemini-invoke'
+
+      - name: 'Post response comment'
+        if: "${{ steps.run_gemini.outputs.gemini_response != '' }}"
+        uses: 'actions/github-script@v7' # ratchet:exclude
+        env:
+          GEMINI_RESPONSE: '${{ steps.run_gemini.outputs.gemini_response }}'
+          ISSUE_NUMBER: '${{ github.event.issue.number }}'
+        with:
+          script: |-
+            const issueNumber = Number(process.env.ISSUE_NUMBER);
+            if (!issueNumber) { core.info('No issue number in context; skipping comment.'); return; }
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              body: process.env.GEMINI_RESPONSE
+            });
