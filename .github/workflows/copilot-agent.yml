@@ -56,7 +56,23 @@ jobs:
           set -euo pipefail
           copilot -p "${TASK}" -s \
             --allow-tool='write, shell(git status), shell(git diff:*), shell(git log:*)' \
-            --deny-tool='shell(git push), shell(gh:*), shell(git remote:*)'
+            --deny-tool='shell(git push), shell(gh:*), shell(git remote:*)' \
+            | tee /tmp/copilot-answer.txt
+
+      - name: Show Copilot answer
+        if: always()
+        run: |
+          if [ -s /tmp/copilot-answer.txt ]; then
+            {
+              echo "### Copilot answer"
+              echo ""
+              echo '```'
+              head -c 20000 /tmp/copilot-answer.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Copilot produced no output." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Capture changes
         id: diff
