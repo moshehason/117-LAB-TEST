@@ -154,4 +154,14 @@ jobs:
             echo ""
             echo "Review before merging. This workflow never pushes to \`${BASE}\`."
           } > /tmp/pr-body.md
-          gh pr create --base "${BASE}" --head "$branch" --title "Copilot: ${SLUG}" --body-file /tmp/pr-body.md
+          if gh pr create --base "${BASE}" --head "$branch" --title "Copilot: ${SLUG}" --body-file /tmp/pr-body.md; then
+            echo "Pull request opened for branch \`${branch}\`." >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### Changes ready on branch \`${branch}\`"
+              echo ""
+              echo "This repo does not let GitHub Actions open pull requests itself, so open it here:"
+              echo ""
+              echo "[Create the pull request](https://github.com/${GITHUB_REPOSITORY}/compare/${BASE}...${branch}?expand=1)"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
