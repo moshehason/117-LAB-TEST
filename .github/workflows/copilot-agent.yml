@@ -1,0 +1,141 @@
+name: Copilot Free Agent (manual)
+
+# Free Copilot agent for this repo.
+# Manual trigger only: nothing runs unless Moshe starts it from the Actions tab.
+# Runs on the repository owner's Copilot seat (Copilot Free), so AI credits come
+# from the monthly free allowance and reset on the 1st of each month.
+# The agent works inside the runner only: its file changes come back as a pull
+# request for a human to review and merge. This workflow never pushes to main.
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "Task for Copilot (what to change or investigate)"
+        required: true
+        type: string
+      base_branch:
+        description: "Branch to work from"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+  copilot-requests: write
+
+concurrency:
+  group: copilot-agent
+  cancel-in-progress: false
+
+jobs:
+  copilot:
+    name: Run Copilot
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      has_changes: ${{ steps.diff.outputs.has_changes }}
+      task_slug: ${{ steps.diff.outputs.task_slug }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.base_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Copilot CLI
+        run: npm install -g @github/copilot
+
+      - name: Run Copilot
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TASK: ${{ inputs.task }}
+        run: |
+          set -euo pipefail
+          copilot -p "${TASK}" -s \
+            --allow-tool='write, shell(git status), shell(git diff:*), shell(git log:*)' \
+            --deny-tool='shell(git push), shell(gh:*), shell(git remote:*)'
+
+      - name: Capture changes
+        id: diff
+        if: always()
+        env:
+          TASK: ${{ inputs.task }}
+        run: |
+          set -euo pipefail
+          git add -A
+          slug=$(printf '%s' "${TASK}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | cut -c1-40 | sed -e 's/-\{1,\}$//' -e 's/^-\{1,\}//')
+          echo "task_slug=${slug:-copilot-task}" >> "$GITHUB_OUTPUT"
+          if git diff --cached --quiet; then
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            echo "Copilot finished with no file changes." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+            git diff --cached --binary > copilot-changes.patch
+            {
+              echo "### Copilot proposed changes"
+              echo ""
+              echo '```'
+              git diff --cached --stat
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload patch
+        if: steps.diff.outputs.has_changes == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: copilot-changes
+          path: copilot-changes.patch
+          retention-days: 7
+          if-no-files-found: error
+
+  open-pr:
+    name: Open pull request
+    needs: copilot
+    if: needs.copilot.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.base_branch }}
+          fetch-depth: 0
+
+      - name: Download patch
+        uses: actions/download-artifact@v4
+        with:
+          name: copilot-changes
+
+      - name: Open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TASK: ${{ inputs.task }}
+          SLUG: ${{ needs.copilot.outputs.task_slug }}
+          BASE: ${{ inputs.base_branch }}
+        run: |
+          set -euo pipefail
+          branch="copilot/${SLUG}-${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git apply --index copilot-changes.patch
+          git commit -m "Copilot: ${SLUG}"
+          git push origin "$branch"
+          {
+            echo "Proposed by the manual Copilot workflow (run ${GITHUB_RUN_ID})."
+            echo ""
+            echo "Task given:"
+            echo '```'
+            printf '%s\n' "${TASK}"
+            echo '```'
+            echo ""
+            echo "Review before merging. This workflow never pushes to \`${BASE}\`."
+          } > /tmp/pr-body.md
+          gh pr create --base "${BASE}" --head "$branch" --title "Copilot: ${SLUG}" --body-file /tmp/pr-body.md
